@@ -216,6 +216,10 @@ func main() {
 	// than /kill (operator), because reset re-arms the system after a kill.
 	mux.Handle("/kill", requireControlAuth(engine, secret, roleOperator, "kill", http.HandlerFunc(killHandler)))
 	mux.Handle("/reset", requireControlAuth(engine, secret, roleAdmin, "reset", http.HandlerFunc(resetHandler)))
+	// PAPER UI order path: operator-authed approval issuance for UI-originated
+	// paper orders. Same authority chain as agent signals; see ui_approve.go.
+	// No live path exists — modelock.AssertPaper() is enforced per request.
+	mux.Handle("/approve", requireControlAuth(engine, secret, roleOperator, "ui-approve", http.HandlerFunc(uiApproveHandler)))
 	mux.HandleFunc("/status", statusHandler)
 
 	srv := &http.Server{Addr: ":8080", Handler: mux}

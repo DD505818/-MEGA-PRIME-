@@ -240,6 +240,10 @@ services:
       MAX_LEVERAGE: ${MAX_LEVERAGE:-2.0}
       MIN_CONFIDENCE: ${MIN_CONFIDENCE:-0.60}
       RISK_PER_TRADE: ${RISK_PER_TRADE:-0.005}
+      # PAPER UI order path (POST /approve): untrusted-input throttle + fat-finger guard.
+      PAPER_UI_RATE_PER_SEC: ${PAPER_UI_RATE_PER_SEC:-2}
+      PAPER_UI_RATE_BURST: ${PAPER_UI_RATE_BURST:-5}
+      PAPER_UI_MAX_NOTIONAL_USD: ${PAPER_UI_MAX_NOTIONAL_USD:-5000}
       # Authority boundary (AEGIS signs approvals). Compose fails fast if
       # unset: no signing key, no trading. Generate with:
       #   go run ./apps/approval/cmd/keygen
@@ -438,6 +442,14 @@ services:
       # unreachable upstreams render as Unavailable in the UI — never stubbed.
       RISK_SERVICE_URL: http://risk-engine:8080
       EXECUTION_SERVICE_URL: http://execution-engine:8081
+      # PAPER UI order path: operator JWT for risk-service POST /approve
+      # (aud "risk-service", role operator). Mint per session:
+      #   scripts/mint_operator_token.py --aud risk-service --role operator
+      # The UI refuses honestly (401 OPERATOR_SESSION_EXPIRED) without it.
+      RISK_SERVICE_OPERATOR_TOKEN: ${RISK_SERVICE_OPERATOR_TOKEN:-}
+      # UI fat-finger guardrails (also enforced server-side in risk-service).
+      PAPER_UI_MAX_NOTIONAL_USD: ${PAPER_UI_MAX_NOTIONAL_USD:-5000}
+      PAPER_UI_LIMIT_COLLAR_BPS: ${PAPER_UI_LIMIT_COLLAR_BPS:-200}
       PORTFOLIO_SERVICE_URL: http://portfolio-service:8083
       # Read-only evidence mount. EVIDENCE_HOST_DIR is a host path to a
       # directory holding campaign_summary.json, campaign2_summary.json, and

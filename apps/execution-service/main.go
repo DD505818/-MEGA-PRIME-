@@ -320,7 +320,9 @@ func (e *ExecutionEngine) recordRefusal(signal map[string]interface{}, reason st
 }
 
 // refuse cancels an order before submission with an audited reason.
-func (e *ExecutionEngine) refuse(signal map[string]interface{}, reason string) {
+// It returns the cancelled order so synchronous callers (e.g. the PAPER UI
+// order path) can report exactly what happened.
+func (e *ExecutionEngine) refuse(signal map[string]interface{}, reason string) *Order {
 	e.recordRefusal(signal, reason)
 	order := e.signalToOrder(signal)
 	e.mu.Lock()
@@ -334,16 +336,16 @@ func (e *ExecutionEngine) refuse(signal map[string]interface{}, reason string) {
 		}
 	}
 	log.Printf("ORDER %s: submission refused — %s", order.ID[:8], reason)
+	return order
 }
 
-func (e *ExecutionEngine) processSignal(signal map[string]interface{}) {
+func (e *ExecutionEngine) processSignal(signal map[string]interface{}) *Order {
 	order := e.signalToOrder(signal)
 
 	// PAPER/LIVE lock: re-assert paper mode on every worker message, so a
 	// mode change after startup can never leak an order toward a live venue.
 	if err := modelock.AssertPaper(); err != nil {
-		e.refuse(signal, "MODELOCK_REFUSAL")
-		return
+		return e.refuse(signal, "MODELOCK_REFUSAL")
 	}
 
 	// Authority boundary: only a signed, unexpired, single-use AEGIS
@@ -351,8 +353,7 @@ func (e *ExecutionEngine) processSignal(signal map[string]interface{}) {
 	// VULTURE — trust in the topic is not enough.
 	appr, reason := e.verifyApproval(signal)
 	if reason != "" {
-		e.refuse(signal, reason)
-		return
+		return e.refuse(signal, reason)
 	}
 
 	// Pre-submit kill check (1B.2). The kill flag is durable state owned by
@@ -364,12 +365,10 @@ func (e *ExecutionEngine) processSignal(signal map[string]interface{}) {
 	// must block submission, not permit it.
 	killActive, killUnknown := e.killActiveAtSubmit()
 	if killUnknown {
-		e.refuse(signal, "KILL_SWITCH_STATE_UNKNOWN")
-		return
+		return e.refuse(signal, "KILL_SWITCH_STATE_UNKNOWN")
 	}
 	if killActive {
-		e.refuse(signal, "KILL_SWITCH_ACTIVE_AT_SUBMIT")
-		return
+		return e.refuse(signal, "KILL_SWITCH_ACTIVE_AT_SUBMIT")
 	}
 
 	// Audit-or-no-trade: the order is durably recorded in the TruthCore
@@ -382,19 +381,16 @@ func (e *ExecutionEngine) processSignal(signal map[string]interface{}) {
 	halted, haltErr := e.auditHaltActive(context.Background())
 	if haltErr != nil {
 		log.Printf("audit-halt: durable halt state unreadable: %v", haltErr)
-		e.refuse(signal, "AUDIT_STATE_UNKNOWN")
-		return
+		return e.refuse(signal, "AUDIT_STATE_UNKNOWN")
 	}
 	if halted {
-		e.refuse(signal, "AUDIT_HALTED")
-		return
+		return e.refuse(signal, "AUDIT_HALTED")
 	}
 	order.Meta["approval_id"] = appr.ApprovalID
 	order.Meta["aegis_gates_version"] = appr.GatesVersion
 	if err := e.recordOrderSubmitted(order, appr); err != nil {
 		log.Printf("ORDER %s: truth-core append failed: %v", order.ID[:8], err)
-		e.refuse(signal, "AUDIT_UNAVAILABLE")
-		return
+		return e.refuse(signal, "AUDIT_UNAVAILABLE")
 	}
 
 	e.mu.Lock()
@@ -453,6 +449,7 @@ func (e *ExecutionEngine) processSignal(signal map[string]interface{}) {
 
 	e.publish("orders.fills", order)
 	e.updatePortfolio(order)
+	return order
 }
 
 // paperFill simulates a fill with realistic slippage.
@@ -730,6 +727,9 @@ func main() {
 	mux.HandleFunc("/health/live", liveHandler)
 	mux.HandleFunc("/health/ready", readyHandler)
 	mux.HandleFunc("/orders", eng.ordersHandler)
+	// PAPER UI order path: UI-originated paper order submission. Same
+	// authority chain as agent signals; see ui_orders.go. No live path.
+	mux.HandleFunc("/orders/ui", eng.uiOrdersHandler)
 
 	go func() {
 		log.Println("Execution service HTTP on :8081")
