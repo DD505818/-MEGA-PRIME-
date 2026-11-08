@@ -30,7 +30,11 @@ from .metrics import annualized_return, max_drawdown, sharpe, strategy_returns, 
 @dataclass
 class LabConfig:
     # costs (bps)
-    fee_bps: float = 10.0
+    # fee_bps = Kraken Pro Tier 1 taker (80 bps), schedule changed 2026-07-09.
+    # Adopted 2026-11-07 per KRAKEN-AFTER-COST-PARAMETERS.md (was 10.0, which
+    # was below even the pre-change 16/26 bps maker/taker rates). Maker 40 bps
+    # applies only with demonstrated limit-fill evidence (none exists).
+    fee_bps: float = 80.0
     spread_bps: float = 5.0
     funding_annual_bps: float = 0.0
     periods_per_year: int = 24 * 365

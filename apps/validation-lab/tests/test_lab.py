@@ -68,11 +68,15 @@ def test_fail_fast_on_costs(tmp_path):
 
 
 def test_cost_stress_gate_fails_at_costs(tmp_path):
-    # Perfectly timed alternating returns: +0.4% gross per bar, but the
-    # signal flips every bar. 1x costs leave ~+0.1%/bar; 2x costs erase it.
+    # Perfectly timed alternating returns: +2.5% gross per bar, but the
+    # signal flips every bar (turnover 2/bar). At the adopted Kraken fee
+    # (80 bps fee + 5 bps spread = 85 bps/turnover), 1x costs are ~1.7%/bar
+    # and leave ~+0.8%/bar; 2x costs (~3.4%/bar) erase it. (Calibrated
+    # 2026-11-07 when the lab default fee went 10 -> 80 bps; was +0.4%/bar
+    # at the old 15 bps/turnover.)
     n = 600
     rets = np.zeros(n)
-    rets[1:] = np.where(np.arange(1, n) % 2 == 1, 0.004, -0.004)
+    rets[1:] = np.where(np.arange(1, n) % 2 == 1, 0.025, -0.025)
     close = 100 * np.cumprod(1 + rets)
     p = _write_close_csv(tmp_path, "stress_1h.csv", close)
     df = data.load_csv(p)
@@ -91,9 +95,18 @@ def test_cost_stress_gate_fails_at_costs(tmp_path):
     assert costs["metrics"]["cost_stress"]["2x"]["net_sharpe"] <= 0
 
 
-def test_synthetic_ar_momentum_passes_all_stages(tmp_path):
+def test_synthetic_ar_momentum_fails_at_costs_at_kraken_fee(tmp_path):
     # Harness fixture (not campaign evidence): AR(1) returns with a causal
-    # return-momentum signal. Strong enough to exercise every new gate.
+    # return-momentum signal. It PASSED all stages under the old 10 bps fee
+    # assumption; at the adopted Kraken Tier 1 taker fee (80 bps) the same
+    # edge fails at the cost stage (1x net Sharpe is negative). This is the
+    # honest outcome, not a broken fixture: the fixture is unchanged, only
+    # the fee is real now. The 2x/3x stress interaction (2x of 80 bps =
+    # 160 bps/leg, beyond any published Kraken rate) is an open question
+    # flagged in KRAKEN-AFTER-COST-PARAMETERS.md for Devon; until he rules
+    # on it, the suite has no full-gauntlet PASS test, and that gap is
+    # intentional rather than hidden. Do NOT "fix" this test by inventing
+    # a stronger synthetic edge just to force a PASS.
     n = 6000
     rng = np.random.default_rng(11)
     asset = np.empty(n)
@@ -117,13 +130,9 @@ def test_synthetic_ar_momentum_passes_all_stages(tmp_path):
                mean_block=24, seed=2)
     rep = run_gauntlet(p, factory, {"fast": 3, "slow": 16}, cfg,
                        candidate="synthetic-ar-momentum")
-    assert rep["verdict"] == "PASS", rep["failed_stage"]
-    assert all(st["status"] == "PASS" for st in rep["stages"].values())
-    wf = rep["stages"]["walkforward"]["metrics"]
-    assert wf["oos_trades"] >= 100
-    assert wf["oos_trades_min_per_fold"] >= 10
-    om = rep["stages"]["overfit"]["metrics"]
-    assert om["textbook_dsr"] >= 0.90
+    assert rep["verdict"] == "FAIL", rep["failed_stage"]
+    assert rep["failed_stage"] == "costs"
+    assert rep["stages"]["costs"]["metrics"]["net_sharpe"] < 0
 
 
 def test_report_structure(tmp_path):
