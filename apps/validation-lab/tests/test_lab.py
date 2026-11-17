@@ -67,13 +67,16 @@ def test_fail_fast_on_costs(tmp_path):
     assert rep["stages"]["data_integrity"]["status"] == "PASS"
 
 
-def test_cost_stress_gate_fails_at_costs(tmp_path):
-    # Perfectly timed alternating returns: +2.5% gross per bar, but the
-    # signal flips every bar (turnover 2/bar). At the adopted Kraken fee
-    # (80 bps fee + 5 bps spread = 85 bps/turnover), 1x costs are ~1.7%/bar
-    # and leave ~+0.8%/bar; 2x costs (~3.4%/bar) erase it. (Calibrated
-    # 2026-11-07 when the lab default fee went 10 -> 80 bps; was +0.4%/bar
-    # at the old 15 bps/turnover.)
+def test_cost_stress_capped_at_published_max(tmp_path):
+    # Ruling 2026-11-17 (Devon: "Cap it at the published max"): the
+    # stressed fee never exceeds the highest published Kraken Pro taker
+    # rate (80 bps/leg, Tier 1). This fixture — perfectly timed
+    # alternating returns, +2.5% gross per bar, signal flipping every
+    # bar (turnover 2/bar) — FAILED at the cost stage under the old rule
+    # (1x net Sharpe > 0, 2x <= 0, because 2x charged 160 bps/leg, a
+    # rate Kraken does not publish). Under the cap the 2x/3x stress
+    # equals the 1x run, so the cost stage PASSES. The gates stay in
+    # place; they can no longer fail a candidate that passes 1x.
     n = 600
     rets = np.zeros(n)
     rets[1:] = np.where(np.arange(1, n) % 2 == 1, 0.025, -0.025)
@@ -89,10 +92,12 @@ def test_cost_stress_gate_fails_at_costs(tmp_path):
 
     rep = run_gauntlet(p, factory, {}, _cfg(), candidate="stress-fragile")
     costs = rep["stages"]["costs"]
-    assert rep["verdict"] == "FAIL"
-    assert rep["failed_stage"] == "costs"
+    assert costs["status"] == "PASS"
     assert costs["metrics"]["net_sharpe"] > 0
-    assert costs["metrics"]["cost_stress"]["2x"]["net_sharpe"] <= 0
+    assert abs(costs["metrics"]["cost_stress"]["2x"]["net_sharpe"]
+               - costs["metrics"]["net_sharpe"]) < 1e-12
+    assert abs(costs["metrics"]["cost_stress"]["3x"]["net_sharpe"]
+               - costs["metrics"]["net_sharpe"]) < 1e-12
 
 
 def test_synthetic_ar_momentum_fails_at_costs_at_kraken_fee(tmp_path):
@@ -102,11 +107,13 @@ def test_synthetic_ar_momentum_fails_at_costs_at_kraken_fee(tmp_path):
     # edge fails at the cost stage (1x net Sharpe is negative). This is the
     # honest outcome, not a broken fixture: the fixture is unchanged, only
     # the fee is real now. The 2x/3x stress interaction (2x of 80 bps =
-    # 160 bps/leg, beyond any published Kraken rate) is an open question
-    # flagged in KRAKEN-AFTER-COST-PARAMETERS.md for Devon; until he rules
-    # on it, the suite has no full-gauntlet PASS test, and that gap is
-    # intentional rather than hidden. Do NOT "fix" this test by inventing
-    # a stronger synthetic edge just to force a PASS.
+    # 160 bps/leg, beyond any published Kraken rate) was an open question
+    # flagged in KRAKEN-AFTER-COST-PARAMETERS.md; Devon ruled 2026-11-17
+    # ("Cap it at the published max"), so the stressed fee is now capped
+    # at 80 bps/leg and the stress gates can no longer fail a candidate
+    # that passes 1x. This fixture still fails at 1x (net Sharpe < 0), so
+    # the ruling does not change its outcome. Do NOT "fix" this test by
+    # inventing a stronger synthetic edge just to force a PASS.
     n = 6000
     rng = np.random.default_rng(11)
     asset = np.empty(n)

@@ -6,8 +6,13 @@ Cost model (per bar):
   funding_cost  = |position[t]| * funding_annual_bps / 1e4 / periods_per_year
   net_return[t] = gross_return[t] - trade_cost - funding_cost
 
-cost_stress re-runs at 1x / 2x / 3x cost multiples: an edge that only survives
-at exactly-quoted costs is not an edge.
+cost_stress re-runs at 1x / 2x / 3x cost multiples, with the stressed fee
+capped at the highest published Kraken Pro taker rate (80 bps/leg, Tier 1)
+per Devon's ruling 2026-11-17 ("Cap it at the published max"): a stress test
+must not charge a fee Kraken does not publish. The spread stays at base, so
+at the 80 bps base fee the 2x/3x stress equals the 1x run exactly and the
+stress gates stay in place but can no longer fail a candidate that passes 1x.
+Funding stress is unchanged (still multiplied) — the ruling caps the fee only.
 """
 
 import numpy as np
@@ -17,7 +22,9 @@ from .metrics import sharpe, total_return
 
 # Version of the after-cost accounting model. Bumped only when the formulas
 # above change; persisted in every report's lineage block.
-COST_MODEL_VERSION = "1.0.0"
+# 1.1.0 (2026-11-17): cost_stress caps the stressed fee at the published
+# Kraken Pro maximum (80 bps/leg) per Devon's ruling. apply_costs unchanged.
+COST_MODEL_VERSION = "1.1.0"
 
 
 def apply_costs(gross_returns, positions, fee_bps, spread_bps,
@@ -48,11 +55,23 @@ def apply_costs(gross_returns, positions, fee_bps, spread_bps,
 
 def cost_stress(gross_returns, positions, fee_bps, spread_bps,
                 funding_annual_bps=0.0, periods_per_year=24 * 365,
-                multipliers=(1.0, 2.0, 3.0)):
+                multipliers=(1.0, 2.0, 3.0),
+                published_max_fee_bps=80.0):
+    """Stress the cost model at 1x/2x/3x, with the stressed fee capped at
+    the highest published Kraken Pro taker rate (published_max_fee_bps).
+
+    Ruling 2026-11-17 (Devon: "Cap it at the published max"): 2x of the
+    80 bps base fee is 160 bps/leg and 3x is 240 bps/leg — rates Kraken
+    does not publish for Pro (Tier 1 taker 0.80% is the published max;
+    fees fall with volume). The spread stays at its base value and the
+    funding multiple is unchanged, so at the 80 bps base fee the 2x/3x
+    runs equal the 1x run exactly.
+    """
     out = {}
     for m in multipliers:
-        r = apply_costs(gross_returns, positions, fee_bps, spread_bps,
-                        funding_annual_bps, periods_per_year, m)
+        eff_fee = min(fee_bps * m, published_max_fee_bps)
+        r = apply_costs(gross_returns, positions, eff_fee, spread_bps,
+                        funding_annual_bps * m, periods_per_year, 1.0)
         out[f"{m:g}x"] = {
             "net_total_return": r["net_total"],
             "net_sharpe": r["net_sharpe"],

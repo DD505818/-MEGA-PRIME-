@@ -36,6 +36,13 @@ class LabConfig:
     # applies only with demonstrated limit-fill evidence (none exists).
     fee_bps: float = 80.0
     spread_bps: float = 5.0
+    # published_max_fee_bps = highest published Kraken Pro taker rate
+    # (Tier 1, 80 bps; July 2026 schedule; fees fall with volume).
+    # Ruling 2026-11-17 (Devon: "Cap it at the published max"): the
+    # cost-stress fee never exceeds this. At the 80 bps base fee the
+    # 2x/3x stress equals the 1x run, so the stress gates stay in place
+    # but can no longer fail a candidate that passes 1x.
+    published_max_fee_bps: float = 80.0
     funding_annual_bps: float = 0.0
     periods_per_year: int = 24 * 365
     # walk-forward
@@ -122,7 +129,8 @@ def run_gauntlet(csv_path, signal_factory, base_params, config=None,
     net = np.asarray(c["net_returns"], dtype=float)
     c["cost_stress"] = costs.cost_stress(
         gross, pos_arr, cfg.fee_bps, cfg.spread_bps,
-        cfg.funding_annual_bps, ppy)
+        cfg.funding_annual_bps, ppy,
+        published_max_fee_bps=cfg.published_max_fee_bps)
     c["net_max_drawdown"] = max_drawdown(net)
     c["net_ann_return"] = annualized_return(net, ppy)
     stress_2x = c["cost_stress"]["2x"]["net_sharpe"]

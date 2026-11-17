@@ -36,3 +36,20 @@ def test_stress_monotone():
     pos = rng.choice([-1.0, 0.0, 1.0], size=1000)
     s = costs.cost_stress(gross, pos, fee_bps=10, spread_bps=5)
     assert s["1x"]["net_sharpe"] >= s["2x"]["net_sharpe"] >= s["3x"]["net_sharpe"]
+
+
+def test_stress_fee_capped_at_published_max():
+    # Ruling 2026-11-17 (Devon: "Cap it at the published max"): the
+    # stressed fee never exceeds 80 bps/leg. At the adopted base fee the
+    # 2x/3x stress equals the 1x run exactly.
+    rng = np.random.default_rng(0)
+    gross = rng.normal(0.0002, 0.005, size=1000)
+    pos = rng.choice([-1.0, 0.0, 1.0], size=1000)
+    s = costs.cost_stress(gross, pos, fee_bps=80, spread_bps=5)
+    assert abs(s["2x"]["net_sharpe"] - s["1x"]["net_sharpe"]) < 1e-12
+    assert abs(s["3x"]["net_sharpe"] - s["1x"]["net_sharpe"]) < 1e-12
+    assert abs(s["2x"]["total_cost"] - s["1x"]["total_cost"]) < 1e-12
+    # Below the cap the stress still bites: at a 10 bps base fee the
+    # stressed fee is 20/30 bps and the stress stays monotone.
+    s2 = costs.cost_stress(gross, pos, fee_bps=10, spread_bps=5)
+    assert s2["1x"]["net_sharpe"] >= s2["2x"]["net_sharpe"] >= s2["3x"]["net_sharpe"]
