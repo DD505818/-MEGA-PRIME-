@@ -5,6 +5,8 @@
 //                   timestamp} (consumed by feature-engine)
 //   market.prices — {symbol: price} map (consumed by portfolio-service for
 //                   mark-to-market; 1B.4 made this topic real)
+//   book_ts:*     — Redis freshness keys for risk Gate 5, written only
+//                   after a real Kraken tick is parsed successfully
 //
 // The previous build published synthetic random-walk "Binance" ticks with
 // timestamp: 0. That fabrication is gone: every field below comes from the
@@ -23,11 +25,12 @@ use std::sync::{
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 const KRAKEN_TICKER_URL: &str = "https://api.kraken.com/0/public/Ticker?pair=XBTUSD";
 const KRAKEN_PAIR_KEY: &str = "XXBTZUSD";
 const SYMBOL: &str = "BTC/USD";
+const BOOK_TS_KEYS: [&str; 2] = ["book_ts:BTC/USD", "book_ts:XBTUSD"];
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// PAPER/LIVE lock: terminate unless PAPER_MODE=true and
@@ -86,6 +89,104 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RedisTarget {
+    addr: String,
+    username: Option<String>,
+    password: Option<String>,
+    db: u8,
+}
+
+fn parse_redis_url(raw: &str) -> Result<RedisTarget, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("REDIS_URL is empty".to_string());
+    }
+    if raw.starts_with("rediss://") {
+        return Err("rediss:// is not supported by the freshness writer".to_string());
+    }
+    let rest = raw.strip_prefix("redis://").unwrap_or(raw);
+    let (authority, db_part) = match rest.split_once('/') {
+        Some((a, d)) => (a, Some(d)),
+        None => (rest, None),
+    };
+    let (username, password, hostport) = match authority.rsplit_once('@') {
+        Some((creds, hp)) => match creds.split_once(':') {
+            Some((u, p)) => (
+                if u.is_empty() { None } else { Some(u.to_string()) },
+                Some(p.to_string()),
+                hp,
+            ),
+            None => (None, Some(creds.to_string()), hp),
+        },
+        None => (None, None, authority),
+    };
+    if hostport.is_empty() || !hostport.contains(':') {
+        return Err(format!("invalid Redis address: {hostport}"));
+    }
+    let db = match db_part {
+        None | Some("") => 0,
+        Some(d) => d
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| format!("invalid Redis db: {d}"))?,
+    };
+    Ok(RedisTarget {
+        addr: hostport.to_string(),
+        username,
+        password,
+        db,
+    })
+}
+
+fn resp_command(parts: &[&str]) -> Vec<u8> {
+    let mut out = format!("*{}\r\n", parts.len()).into_bytes();
+    for part in parts {
+        out.extend_from_slice(format!("${}\r\n", part.len()).as_bytes());
+        out.extend_from_slice(part.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    out
+}
+
+async fn redis_command(stream: &mut TcpStream, parts: &[&str]) -> std::io::Result<()> {
+    stream.write_all(&resp_command(parts)).await?;
+    let mut buf = [0_u8; 1024];
+    let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "redis reply timed out"))??;
+    let reply = String::from_utf8_lossy(&buf[..n]);
+    if reply.starts_with('+') || reply.starts_with(':') {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("redis rejected command: {}", reply.trim()),
+        ))
+    }
+}
+
+async fn write_book_ts(target: &RedisTarget, ts_ms: u64) -> std::io::Result<()> {
+    let mut stream = tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(&target.addr))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "redis connect timed out"))??;
+    if let Some(password) = &target.password {
+        match &target.username {
+            Some(username) => redis_command(&mut stream, &["AUTH", username, password]).await?,
+            None => redis_command(&mut stream, &["AUTH", password]).await?,
+        }
+    }
+    if target.db > 0 {
+        let db = target.db.to_string();
+        redis_command(&mut stream, &["SELECT", &db]).await?;
+    }
+    let ts = ts_ms.to_string();
+    for key in BOOK_TS_KEYS {
+        redis_command(&mut stream, &["SET", key, &ts]).await?;
+    }
+    Ok(())
+}
+
 struct Tick {
     price: f64,
     bid: f64,
@@ -139,6 +240,53 @@ mod tests {
         let empty: serde_json::Value = serde_json::from_str(r#"{}"#).unwrap();
         assert!(parse_kraken_tick(&empty).is_none());
     }
+
+    #[test]
+    fn parses_redis_url() {
+        let target = parse_redis_url("redis://redis:6379").unwrap();
+        assert_eq!(target.addr, "redis:6379");
+        assert_eq!(target.db, 0);
+        let target = parse_redis_url("redis://user:secret@127.0.0.1:6380/2").unwrap();
+        assert_eq!(target.addr, "127.0.0.1:6380");
+        assert_eq!(target.username.as_deref(), Some("user"));
+        assert_eq!(target.password.as_deref(), Some("secret"));
+        assert_eq!(target.db, 2);
+        assert!(parse_redis_url("rediss://redis:6379").is_err());
+    }
+
+    #[tokio::test]
+    async fn writes_book_ts_keys() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut received = Vec::new();
+            let mut buf = [0_u8; 1024];
+            loop {
+                let n = stream.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                received.extend_from_slice(&buf[..n]);
+                stream.write_all(b"+OK\r\n").await.unwrap();
+                if String::from_utf8_lossy(&received).matches("SET").count() >= 2 {
+                    break;
+                }
+            }
+            String::from_utf8_lossy(&received).to_string()
+        });
+        let target = RedisTarget {
+            addr,
+            username: None,
+            password: None,
+            db: 0,
+        };
+        write_book_ts(&target, 1765000000123).await.unwrap();
+        let received = server.await.unwrap();
+        assert!(received.contains("book_ts:BTC/USD"));
+        assert!(received.contains("book_ts:XBTUSD"));
+        assert!(received.contains("1765000000123"));
+    }
 }
 
 #[tokio::main]
@@ -184,6 +332,16 @@ async fn main() {
         .build()
         .expect("HTTP client build failed");
 
+    let redis_target = match parse_redis_url(
+        &env::var("REDIS_URL").unwrap_or_else(|_| "redis://redis:6379".to_string()),
+    ) {
+        Ok(target) => Some(target),
+        Err(error) => {
+            eprintln!("freshness writer disabled: {error} — Gate 5 stays fail-closed");
+            None
+        }
+    };
+
     loop {
         match fetch_kraken_tick(&http).await {
             Some(tick) => {
@@ -218,6 +376,12 @@ async fn main() {
                     .await
                 {
                     eprintln!("market.prices publish failed: {e:?}");
+                }
+
+                if let Some(target) = &redis_target {
+                    if let Err(e) = write_book_ts(target, ts).await {
+                        eprintln!("book_ts freshness write failed: {e} — Gate 5 stays fail-closed");
+                    }
                 }
             }
             None => eprintln!("kraken poll failed — publishing nothing (no synthetic fallback)"),

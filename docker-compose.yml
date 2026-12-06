@@ -138,8 +138,11 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       KAFKA_BROKERS: kafka:9092
+      REDIS_URL: redis://redis:6379
       PAPER_MODE: ${PAPER_MODE:-true}
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8090/health/live || exit 1"]
