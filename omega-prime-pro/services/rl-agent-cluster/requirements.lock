@@ -1,0 +1,43 @@
+# requirements.lock — pinned transitive closure of requirements.txt
+# source: omega-prime-pro/services/backtesting-cluster/requirements.txt
+# generated: 2026-12-13, resolver: pip 24.0 --dry-run --ignore-installed, Python 3.12
+# install with: pip install --no-cache-dir -r requirements.lock
+aiohappyeyeballs==2.7.1
+aiohttp==3.14.5
+aiohttp-fast-zlib==0.3.0
+aiosignal==1.4.0
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+attrs==26.1.0
+ccxt==4.5.97
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.4.7
+click==8.5.1
+coincurve==21.0.0
+cryptography==50.0.2
+fastapi==0.168.0
+frozenlist==1.8.0
+h11==0.16.0
+idna==3.18
+multidict==6.9.1
+numpy==2.5.5
+opentelemetry-api==1.46.1
+orjson==3.13.0
+pandas==3.1.2
+propcache==0.5.2
+pycparser==3.0
+pydantic==2.14.4
+pydantic_core==2.50.5
+python-dateutil==4.0.0
+requests==2.34.2
+starlette==1.10.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+tzdata==2026.6
+urllib3==2.8.0
+uvicorn==0.56.0
+uvloop==0.22.1
+yarl==1.25.1
+zlib-ng==1.0.0

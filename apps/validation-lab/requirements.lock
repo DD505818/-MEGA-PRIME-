@@ -1,0 +1,10 @@
+# requirements.lock — pinned transitive closure of apps/validation-lab/pyproject.toml [project] dependencies
+# source: apps/validation-lab/pyproject.toml (dependencies = numpy, pandas, scipy; requires-python >=3.10)
+# generated: 2026-12-13, resolver: pip 24.0, verified by real install into a clean venv (Python 3.12.3) + pip freeze
+# NOTE: pyproject test extra (pytest) is NOT included in this lock; pin it separately if tests must be reproducible.
+# install with: pip install --no-cache-dir -r requirements.lock
+numpy==2.5.5
+pandas==3.1.2
+python-dateutil==4.0.0
+scipy==1.18.1
+tzdata==2026.6
