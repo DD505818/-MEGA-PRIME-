@@ -39,6 +39,9 @@ func controlMux(t *testing.T, eng *RiskEngine) (*http.ServeMux, string) {
 	mux := http.NewServeMux()
 	mux.Handle("/kill", requireControlAuth(engine, secret, roleOperator, "kill", http.HandlerFunc(killHandler)))
 	mux.Handle("/reset", requireControlAuth(engine, secret, roleAdmin, "reset", http.HandlerFunc(resetHandler)))
+	// Mirrors main.go: /validate is stateful (dedup claim, breaker/kill
+	// side effects) and sits behind the same operator auth.
+	mux.Handle("/validate", requireControlAuth(engine, secret, roleOperator, "validate", http.HandlerFunc(validateHandler)))
 	return mux, secret
 }
 

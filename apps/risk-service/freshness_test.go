@@ -21,6 +21,9 @@ func testRiskEngine(t *testing.T) (*RiskEngine, *fakeRedis) {
 	t.Setenv("PAPER_MODE", "true")
 	t.Setenv("TRUTHCORE_URL", "http://127.0.0.1:1") // fail fast, no network
 	fr := newFakeRedis()
+	// Gate 4 is fail-closed on a missing broker:status; the shared helper
+	// seeds a healthy broker so tests exercise their own gate, not Gate 4.
+	seedBrokerUp(t, fr)
 	// Mirror NewRiskEngine defaults: a zero-value RiskEngine has 0
 	// thresholds, which would trip gates unrelated to freshness.
 	return &RiskEngine{
@@ -56,6 +59,15 @@ func gate5Signal(id string) map[string]interface{} {
 func setBookTS(t *testing.T, fr *fakeRedis, symbol, value string) {
 	t.Helper()
 	if err := fr.Set(context.Background(), "book_ts:"+symbol, value, 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// seedBrokerUp marks the (paper) broker healthy, as market-data-service
+// would after a successful Kraken poll. Gate 4 fails closed without it.
+func seedBrokerUp(t *testing.T, fr *fakeRedis) {
+	t.Helper()
+	if err := fr.Set(context.Background(), "broker:status", "UP", 0).Err(); err != nil {
 		t.Fatal(err)
 	}
 }
