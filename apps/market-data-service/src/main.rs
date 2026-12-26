@@ -6,7 +6,20 @@
 //   market.prices — {symbol: price} map (consumed by portfolio-service for
 //                   mark-to-market; 1B.4 made this topic real)
 //   book_ts:*     — Redis freshness keys for risk Gate 5, written only
-//                   after a real Kraken tick is parsed successfully
+//                   after a real Kraken tick is parsed successfully.
+//                   Three spellings of the same BTC/USD market, because
+//                   the consumers spell it differently: "BTC/USD" (this
+//                   service's own symbol), "XBTUSD" (PAPER UI path), and
+//                   "BTCUSDT" (agent-service normalizer default — without
+//                   this key every agent signal failed Gate 5).
+//   book_spread:* — Redis spread keys for risk Gate 12, in basis points
+//                   from the real bid/ask of the same tick. Gate 12 had no
+//                   writer anywhere, so it could never fire.
+//   broker:status — Redis broker-health key for risk Gate 4 (UP on a
+//                   successful poll, DEGRADED after consecutive failures,
+//                   TTL'd so a dead writer expires to unknown and Gate 4
+//                   fails closed). In paper mode the "broker" is this
+//                   Kraken reference feed.
 //
 // The previous build published synthetic random-walk "Binance" ticks with
 // timestamp: 0. That fabrication is gone: every field below comes from the
@@ -30,7 +43,15 @@ use tokio::net::{TcpListener, TcpStream};
 const KRAKEN_TICKER_URL: &str = "https://api.kraken.com/0/public/Ticker?pair=XBTUSD";
 const KRAKEN_PAIR_KEY: &str = "XXBTZUSD";
 const SYMBOL: &str = "BTC/USD";
-const BOOK_TS_KEYS: [&str; 2] = ["book_ts:BTC/USD", "book_ts:XBTUSD"];
+const BOOK_TS_KEYS: [&str; 3] = ["book_ts:BTC/USD", "book_ts:XBTUSD", "book_ts:BTCUSDT"];
+const SPREAD_KEYS: [&str; 3] = ["book_spread:BTC/USD", "book_spread:XBTUSD", "book_spread:BTCUSDT"];
+const BROKER_STATUS_KEY: &str = "broker:status";
+/// broker:status TTL: a dead writer expires to unknown within 30s, and
+/// Gate 4 fails closed on unknown — a silent feed can never keep the
+/// broker looking healthy.
+const BROKER_STATUS_TTL_SECS: u64 = 30;
+/// Consecutive failed Kraken polls before the feed is reported DEGRADED.
+const DEGRADED_AFTER_FAILURES: u32 = 3;
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// PAPER/LIVE lock: terminate unless PAPER_MODE=true and
@@ -167,6 +188,44 @@ async fn redis_command(stream: &mut TcpStream, parts: &[&str]) -> std::io::Resul
 }
 
 async fn write_book_ts(target: &RedisTarget, ts_ms: u64) -> std::io::Result<()> {
+    let ts = ts_ms.to_string();
+    let kvs: Vec<(&str, String, Option<u64>)> = BOOK_TS_KEYS
+        .iter()
+        .map(|k| (*k, ts.clone(), None))
+        .collect();
+    write_kvs(target, &kvs).await
+}
+
+/// Spread in basis points from a real bid/ask. None when the quote is
+/// unusable (non-positive or crossed), so Gate 12 never enforces on garbage.
+fn spread_bps(bid: f64, ask: f64) -> Option<f64> {
+    if !(bid > 0.0) || !(ask > bid) {
+        return None;
+    }
+    let mid = (bid + ask) / 2.0;
+    Some((ask - bid) / mid * 10_000.0)
+}
+
+async fn write_spread(target: &RedisTarget, bps: f64) -> std::io::Result<()> {
+    let value = format!("{bps:.4}");
+    let kvs: Vec<(&str, String, Option<u64>)> = SPREAD_KEYS
+        .iter()
+        .map(|k| (*k, value.clone(), None))
+        .collect();
+    write_kvs(target, &kvs).await
+}
+
+async fn write_broker_status(target: &RedisTarget, status: &str) -> std::io::Result<()> {
+    write_kvs(
+        target,
+        &[(BROKER_STATUS_KEY, status.to_string(), Some(BROKER_STATUS_TTL_SECS))],
+    )
+    .await
+}
+
+/// Write several keys over one Redis connection. Each entry is
+/// (key, value, optional TTL seconds — SET ... EX <ttl> when present).
+async fn write_kvs(target: &RedisTarget, kvs: &[(&str, String, Option<u64>)]) -> std::io::Result<()> {
     let mut stream = tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(&target.addr))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "redis connect timed out"))??;
@@ -180,9 +239,15 @@ async fn write_book_ts(target: &RedisTarget, ts_ms: u64) -> std::io::Result<()> 
         let db = target.db.to_string();
         redis_command(&mut stream, &["SELECT", &db]).await?;
     }
-    let ts = ts_ms.to_string();
-    for key in BOOK_TS_KEYS {
-        redis_command(&mut stream, &["SET", key, &ts]).await?;
+    for (key, value, ttl) in kvs {
+        let ttl_s;
+        let mut parts: Vec<&str> = vec!["SET", key, value];
+        if let Some(secs) = ttl {
+            ttl_s = secs.to_string();
+            parts.push("EX");
+            parts.push(&ttl_s);
+        }
+        redis_command(&mut stream, &parts).await?;
     }
     Ok(())
 }
@@ -254,23 +319,60 @@ mod tests {
         assert!(parse_redis_url("rediss://redis:6379").is_err());
     }
 
+    #[test]
+    fn spread_bps_from_real_quote() {
+        // Kraken BTC/USD ~$0.10 wide on ~$83k is ~0.012 bps.
+        let bps = spread_bps(82998.9, 82999.0).expect("usable quote");
+        assert!((bps - 0.012048).abs() < 0.001, "bps={bps}");
+        // 20 bps at $83k is ~$166 wide — the Gate 12 ceiling is far away.
+        assert!(spread_bps(83000.0, 83166.0).unwrap() > 19.9);
+    }
+
+    #[test]
+    fn spread_bps_rejects_garbage_quotes() {
+        assert!(spread_bps(0.0, 82999.0).is_none());
+        assert!(spread_bps(-1.0, 82999.0).is_none());
+        assert!(spread_bps(82999.0, 82999.0).is_none()); // zero width
+        assert!(spread_bps(82999.0, 82998.0).is_none()); // crossed
+    }
+
     #[tokio::test]
     async fn writes_book_ts_keys() {
+        let received = capture_writes(|t| async move { write_book_ts(&t, 1765000000123).await }).await;
+        assert!(received.contains("book_ts:BTC/USD"));
+        assert!(received.contains("book_ts:XBTUSD"));
+        assert!(received.contains("book_ts:BTCUSDT"));
+        assert!(received.contains("1765000000123"));
+    }
+
+    /// Shared fake-Redis harness: captures every command the writer sends.
+    /// Replies +OK once per SET command seen, so coalesced TCP reads cannot
+    /// starve the client's per-command reply read.
+    async fn capture_writes<F, Fut>(write: F) -> String
+    where
+        F: FnOnce(RedisTarget) -> Fut,
+        Fut: std::future::Future<Output = std::io::Result<()>>,
+    {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut received = Vec::new();
-            let mut buf = [0_u8; 1024];
+            let mut replied_sets = 0usize;
+            let mut buf = [0_u8; 4096];
             loop {
-                let n = stream.read(&mut buf).await.unwrap();
-                if n == 0 {
-                    break;
-                }
-                received.extend_from_slice(&buf[..n]);
-                stream.write_all(b"+OK\r\n").await.unwrap();
-                if String::from_utf8_lossy(&received).matches("SET").count() >= 2 {
-                    break;
+                match tokio::time::timeout(Duration::from_millis(200), stream.read(&mut buf)).await {
+                    Ok(Ok(0)) | Ok(Err(_)) => break,
+                    Ok(Ok(n)) => {
+                        received.extend_from_slice(&buf[..n]);
+                        let sets =
+                            String::from_utf8_lossy(&received).matches("\r\nSET\r\n").count();
+                        for _ in replied_sets..sets {
+                            stream.write_all(b"+OK\r\n").await.unwrap();
+                        }
+                        replied_sets = sets;
+                    }
+                    Err(_) => break, // client done writing
                 }
             }
             String::from_utf8_lossy(&received).to_string()
@@ -281,11 +383,26 @@ mod tests {
             password: None,
             db: 0,
         };
-        write_book_ts(&target, 1765000000123).await.unwrap();
-        let received = server.await.unwrap();
-        assert!(received.contains("book_ts:BTC/USD"));
-        assert!(received.contains("book_ts:XBTUSD"));
-        assert!(received.contains("1765000000123"));
+        write(target).await.unwrap();
+        server.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn writes_spread_keys() {
+        let received = capture_writes(|t| async move { write_spread(&t, 0.012).await }).await;
+        assert!(received.contains("book_spread:BTC/USD"));
+        assert!(received.contains("book_spread:XBTUSD"));
+        assert!(received.contains("book_spread:BTCUSDT"));
+        assert!(received.contains("0.0120"));
+    }
+
+    #[tokio::test]
+    async fn writes_broker_status_with_ttl() {
+        let received = capture_writes(|t| async move { write_broker_status(&t, "UP").await }).await;
+        assert!(received.contains("broker:status"));
+        assert!(received.contains("UP"));
+        assert!(received.contains("EX"));
+        assert!(received.contains("30"));
     }
 }
 
@@ -342,9 +459,12 @@ async fn main() {
         }
     };
 
+    let mut consecutive_failures: u32 = 0;
+
     loop {
         match fetch_kraken_tick(&http).await {
             Some(tick) => {
+                consecutive_failures = 0;
                 let ts = now_ms();
                 let raw = json!({
                     "exchange": "kraken",
@@ -382,9 +502,30 @@ async fn main() {
                     if let Err(e) = write_book_ts(target, ts).await {
                         eprintln!("book_ts freshness write failed: {e} — Gate 5 stays fail-closed");
                     }
+                    match spread_bps(tick.bid, tick.ask) {
+                        Some(bps) => {
+                            if let Err(e) = write_spread(target, bps).await {
+                                eprintln!("book_spread write failed: {e} — Gate 12 has no fresh spread");
+                            }
+                        }
+                        None => eprintln!("unusable bid/ask ({}/{}) — spread not published", tick.bid, tick.ask),
+                    }
+                    if let Err(e) = write_broker_status(target, "UP").await {
+                        eprintln!("broker:status write failed: {e} — Gate 4 stays fail-closed");
+                    }
                 }
             }
-            None => eprintln!("kraken poll failed — publishing nothing (no synthetic fallback)"),
+            None => {
+                eprintln!("kraken poll failed — publishing nothing (no synthetic fallback)");
+                consecutive_failures += 1;
+                if consecutive_failures >= DEGRADED_AFTER_FAILURES {
+                    if let Some(target) = &redis_target {
+                        if let Err(e) = write_broker_status(target, "DEGRADED").await {
+                            eprintln!("broker:status DEGRADED write failed: {e}");
+                        }
+                    }
+                }
+            }
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }

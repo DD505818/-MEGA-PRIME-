@@ -211,7 +211,14 @@ func main() {
 	mux.HandleFunc("/health", liveHandler)
 	mux.HandleFunc("/health/live", liveHandler)
 	mux.HandleFunc("/health/ready", readyHandler)
-	mux.HandleFunc("/validate", validateHandler)
+	// /validate is stateful, not a read-only probe: validate() claims the
+	// Gate 11 dedup record, can trip the Gate 6 circuit breaker, and can
+	// engage the kill switch on a Gate 7 drawdown breach. An unauthenticated
+	// caller could burn dedup keys (blocking legitimate signals for the
+	// dedup TTL) or trip the breaker/kill switch. It is therefore behind
+	// the same operator auth as /kill and /approve — no internal service
+	// calls it (verified: no in-repo callers).
+	mux.Handle("/validate", requireControlAuth(engine, secret, roleOperator, "validate", http.HandlerFunc(validateHandler)))
 	// Control plane: authenticated. /reset requires admin — strictly stronger
 	// than /kill (operator), because reset re-arms the system after a kill.
 	mux.Handle("/kill", requireControlAuth(engine, secret, roleOperator, "kill", http.HandlerFunc(killHandler)))

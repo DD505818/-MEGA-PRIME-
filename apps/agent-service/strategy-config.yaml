@@ -85,7 +85,10 @@ opt:
 arb:
   min_edge_bps: 8.0
   max_inventory_usd: 50000
-  fee_bps: 3.0
+  # fee_bps: one-way taker fee per leg = higher leg (Coinbase Advanced US
+  # entry taker 90 bps, since 2026-09-16; Kraken Pro Tier 1 taker 80 bps).
+  # Corrected 2026-12-13 from 3.0 bps (below every published taker rate).
+  fee_bps: 90.0
 
 gold:
   dxy_drop_threshold: -0.5

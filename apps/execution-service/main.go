@@ -325,9 +325,7 @@ func (e *ExecutionEngine) recordRefusal(signal map[string]interface{}, reason st
 func (e *ExecutionEngine) refuse(signal map[string]interface{}, reason string) *Order {
 	e.recordRefusal(signal, reason)
 	order := e.signalToOrder(signal)
-	e.mu.Lock()
-	e.orders[order.ID] = order
-	e.mu.Unlock()
+	e.storeOrder(order)
 	e.transition(order, StateCancelled)
 	order.Meta["cancel_reason"] = reason
 	if appr, ok := signal["aegis_approval"].(map[string]interface{}); ok {
@@ -393,9 +391,7 @@ func (e *ExecutionEngine) processSignal(signal map[string]interface{}) *Order {
 		return e.refuse(signal, "AUDIT_UNAVAILABLE")
 	}
 
-	e.mu.Lock()
-	e.orders[order.ID] = order
-	e.mu.Unlock()
+	e.storeOrder(order)
 
 	e.transition(order, StateRiskPending)
 
@@ -406,6 +402,13 @@ func (e *ExecutionEngine) processSignal(signal map[string]interface{}) *Order {
 	algoType, algoParams := selectAlgo(order)
 	order.Type = algoType
 	order.Venue = selectVenue(order.Symbol)
+	// PAPER-only: a simulated fill must never be attributed to a real
+	// venue. The old code stamped paper fills "Binance"/"OANDA"/"IBKR"/
+	// "Alpaca" — an ambiguous paper/live branch in the order record and
+	// in every downstream consumer of orders.routed / orders.fills.
+	if e.paperMode {
+		order.Venue = "PAPER"
+	}
 
 	e.transition(order, StateRouted)
 	e.publish("orders.routed", order)
@@ -497,6 +500,34 @@ func (e *ExecutionEngine) signalToOrder(signal map[string]interface{}) *Order {
 		CreatedAt:  now,
 		UpdatedAt:  now,
 		Meta:       make(map[string]interface{}),
+	}
+}
+
+// maxStoredOrders bounds the in-memory order store. Every refused signal
+// used to be retained forever, so an unauthenticated caller spamming
+// POST /orders/ui (or a reconnecting Kafka consumer redelivering) could
+// grow the process without bound. storeOrder evicts a terminal order when
+// the cap is exceeded; live orders are never evicted. The durable record
+// is TruthCore, not this map — eviction loses nothing auditable.
+var maxStoredOrders = 10000
+
+// storeOrder records an order in the in-memory store, lazily initializing
+// the map and evicting one terminal (CANCELLED/FAILED) order when the cap
+// is exceeded. Live orders are never evicted.
+func (e *ExecutionEngine) storeOrder(order *Order) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.orders == nil {
+		e.orders = make(map[string]*Order)
+	}
+	e.orders[order.ID] = order
+	if len(e.orders) > maxStoredOrders {
+		for id, o := range e.orders {
+			if o.State == StateCancelled || o.State == StateFailed {
+				delete(e.orders, id)
+				break
+			}
+		}
 	}
 }
 
@@ -644,10 +675,14 @@ func toF64(v interface{}) (float64, bool) {
 }
 
 func strOf(v interface{}) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return fmt.Sprintf("%v", v)
+	// Same semantics as risk-service's strOf: a missing/non-string field
+	// is "", not "<nil>". The two services must interpret the same signal
+	// envelope identically, or a mode-less signal passes AEGIS Gate 3
+	// (empty mode allowed) and is then always refused at VULTURE with
+	// APPROVAL_FIELD_MISMATCH — the approval binds Mode "" while this
+	// side read "<nil>".
+	s, _ := v.(string)
+	return s
 }
 
 func min3(a, b, c int) int {
