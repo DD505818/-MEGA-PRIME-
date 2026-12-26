@@ -1,0 +1,13 @@
+# requirements.lock — pinned transitive closure of requirements.txt
+# source: backtests/requirements.txt
+# generated: 2026-12-13, resolver: pip 24.0 --dry-run --ignore-installed, Python 3.12
+# install with: pip install --no-cache-dir -r requirements.lock
+iniconfig==2.3.1
+numpy==2.1.1
+packaging==26.4
+pandas==2.2.3
+pluggy==1.7.0
+pytest==8.3.5
+python-dateutil==4.0.0
+pytz==2026.6
+tzdata==2026.6

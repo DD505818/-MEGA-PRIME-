@@ -8,7 +8,10 @@
  *                  orders.fills, risk.alerts, emergency.halt, market.prices
  *
  * Authentication: JWT Bearer in query param `token` or Authorization header.
- * Each client subscribes to specific channels via { type:'subscribe', channels:[] }.
+ * Routing lives in ./topic-router.js (TopicRouter): clients subscribe to
+ * channels/topics via { type:'subscribe', channels:[] }, unsubscribe likewise,
+ * and start subscribed to the gateway-local `paper.status` topic only
+ * (PAPER / LIVE LOCKED statement, no account data).
  */
 
 const { Kafka } = require('kafkajs');
@@ -25,6 +28,7 @@ const {
   corsMiddleware,
   GATEWAY_AUDIENCE,
 } = require('./auth');
+const { TopicRouter, KAFKA_TOPICS, CHANNEL_TOPICS } = require('./topic-router');
 
 const KAFKA_BROKERS = (process.env.KAFKA_BROKERS || 'kafka:9092').split(',');
 const KAFKA_PROTOCOL = (process.env.KAFKA_SECURITY_PROTOCOL || 'PLAINTEXT').toUpperCase();
@@ -53,35 +57,11 @@ const WS_ALLOWED_ORIGINS = parseAllowedOrigins();
 const PORT = parseInt(process.env.PORT || '3001', 10);
 let kafkaReady = false;
 
-// Kafka topics to bridge
-const TOPICS = [
-  'signals.raw',
-  'signals.fused',    // 1B.4: fusion-engine consensus output (observe)
-  'signals.sized',    // 1B.4: capital-allocator output (observe)
-  'signals.approved',
-  'signals.rejected',
-  'orders.fills',
-  'orders.routed',
-  'risk.alerts',
-  'emergency.halt',
-  'market.prices',
-  'portfolio.state',
-];
+// Kafka topics to bridge (paper.status is gateway-local, not Kafka —
+// see topic-router.js). Channel -> topic mapping also lives there.
+const TOPICS = KAFKA_TOPICS;
 
-// Channel → topic mapping for client subscriptions
-const CHANNEL_TOPICS = {
-  signals:   ['signals.raw', 'signals.fused', 'signals.sized', 'signals.approved', 'signals.rejected'],
-  orders:    ['orders.fills', 'orders.routed'],
-  risk:      ['risk.alerts', 'emergency.halt'],
-  prices:    ['market.prices'],
-  portfolio: ['portfolio.state'],
-  all:       TOPICS,
-};
-
-// ── State ─────────────────────────────────────────────────────────────────────
-
-/** @type {Map<string, { ws: WebSocket, channels: Set<string>, id: string }>} */
-const clients = new Map();
+const router = new TopicRouter();
 
 // ── HTTP + WS server ──────────────────────────────────────────────────────────
 
@@ -89,7 +69,7 @@ const app = express();
 // CORS is restricted to ALLOWED_ORIGINS. When unset, no CORS headers are
 // emitted at all (fail closed) — browsers fall back to same-origin.
 app.use(corsMiddleware());
-app.get('/health', (req, res) => res.json({ status: 'live', clients: clients.size }));
+app.get('/health', (req, res) => res.json({ status: 'live', clients: router.clientCount }));
 app.get('/health/live', (req, res) => res.json({ status: 'live' }));
 app.get('/health/ready', (req, res) => {
   const redisReady = redisClient?.isReady === true;
@@ -101,7 +81,7 @@ app.get('/health/ready', (req, res) => {
   }
   return res.json({ status: 'ready' });
 });
-app.get('/metrics', (req, res) => res.json({ connected: clients.size, topics: TOPICS }));
+app.get('/metrics', (req, res) => res.json({ connected: router.clientCount, topics: TOPICS, channels: Object.keys(CHANNEL_TOPICS) }));
 
 const server = app.listen(PORT, () => {
   console.log(`[ws-gateway] HTTP on :${PORT}`);
@@ -125,33 +105,29 @@ wss.on('connection', (ws, req) => {
   }
 
   const clientId = uuidv4();
-  const client = { ws, channels: new Set(['all']), id: clientId };
-  clients.set(clientId, client);
+  router.addClient(clientId, (text) => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(text);
+  });
 
   ws.send(JSON.stringify({ type: 'connected', clientId, ts: Date.now() }));
-  console.log(`[ws-gateway] client ${clientId} connected (total=${clients.size})`);
+  router.sendPaperStatus(clientId);
+  console.log(`[ws-gateway] client ${clientId} connected (total=${router.clientCount})`);
 
   ws.on('message', (data) => {
-    try {
-      const msg = JSON.parse(data.toString());
-      if (msg.type === 'subscribe' && Array.isArray(msg.channels)) {
-        client.channels = new Set(msg.channels);
-        ws.send(JSON.stringify({ type: 'subscribed', channels: msg.channels }));
-      }
-      if (msg.type === 'ping') {
-        ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
-      }
-    } catch {}
+    const response = router.handleMessage(clientId, data.toString());
+    if (response && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(response));
+    }
   });
 
   ws.on('close', () => {
-    clients.delete(clientId);
-    console.log(`[ws-gateway] client ${clientId} disconnected (total=${clients.size})`);
+    router.removeClient(clientId);
+    console.log(`[ws-gateway] client ${clientId} disconnected (total=${router.clientCount})`);
   });
 
   ws.on('error', (err) => {
     console.error(`[ws-gateway] client ${clientId} error:`, err.message);
-    clients.delete(clientId);
+    router.removeClient(clientId);
   });
 });
 
@@ -175,17 +151,9 @@ async function startKafka() {
         payload = { raw: message.value.toString() };
       }
 
-      const envelope = JSON.stringify({
-        type: 'event',
-        topic,
-        ts: Date.now(),
-        data: payload,
-      });
-
-      broadcast(topic, envelope);
+      router.publish(topic, payload);
     },
   });
-
 }
 
 // ── Redis health publisher ────────────────────────────────────────────────────
@@ -200,29 +168,6 @@ setInterval(async () => {
     await redisClient.set('gateway:heartbeat', Date.now(), { EX: 10 });
   } catch {}
 }, 5000);
-
-// ── Broadcast ─────────────────────────────────────────────────────────────────
-
-function broadcast(topic, envelope) {
-  if (clients.size === 0) return;
-
-  for (const [, client] of clients) {
-    if (!wantsChannel(client.channels, topic)) continue;
-    if (client.ws.readyState !== WebSocket.OPEN) continue;
-    try {
-      client.ws.send(envelope);
-    } catch {}
-  }
-}
-
-function wantsChannel(subscribed, topic) {
-  if (subscribed.has('all')) return true;
-  for (const ch of subscribed) {
-    const mapped = CHANNEL_TOPICS[ch] || [];
-    if (mapped.includes(topic)) return true;
-  }
-  return false;
-}
 
 // ── Token extraction ────────────────────────────────────────────────────────
 

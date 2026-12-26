@@ -1,0 +1,23 @@
+# requirements.lock — pinned transitive closure of requirements.txt
+# source: services/backtesting-cluster/requirements.txt
+# generated: 2026-12-13, resolver: pip 24.0 --dry-run --ignore-installed, Python 3.12
+# install with: pip install --no-cache-dir -r requirements.lock
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+fastapi==0.141.1
+h11==0.16.0
+idna==3.22
+kafka-python==2.3.2
+numpy==2.1.1
+pandas==2.2.3
+pydantic==2.9.2
+pydantic_core==2.23.4
+python-dateutil==4.0.0
+pytz==2026.6
+starlette==1.6.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+tzdata==2026.6
+uvicorn==0.30.6

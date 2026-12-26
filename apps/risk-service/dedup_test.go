@@ -48,6 +48,7 @@ func TestDedupFirstSeenPassesDuplicateRejected(t *testing.T) {
 
 func TestDedupSurvivesRestart(t *testing.T) {
 	fr := newFakeRedis()
+	seedBrokerUp(t, fr)
 	newEngine := func() *RiskEngine {
 		t.Setenv("PAPER_MODE", "true")
 		t.Setenv("TRUTHCORE_URL", "http://127.0.0.1:1")
@@ -88,6 +89,7 @@ func TestDedupSurvivesRestart(t *testing.T) {
 // redelivered signal must still be rejected — no double order.
 func TestDedupCrashBetweenSubmitAndRecord(t *testing.T) {
 	fr := newFakeRedis()
+	seedBrokerUp(t, fr)
 	t.Setenv("PAPER_MODE", "true")
 	t.Setenv("TRUTHCORE_URL", "http://127.0.0.1:1")
 	eng := &RiskEngine{redis: fr, maxDailyLoss: 0.02, maxDrawdown: 0.10,
@@ -127,6 +129,30 @@ func TestDedupStoreDownFailsClosed(t *testing.T) {
 	ok, reason, _ := eng.validate(dedupSignal("store-down-1"))
 	if ok || reason != "GATE11_DEDUP_STORE_UNAVAILABLE" {
 		t.Fatalf("got ok=%t reason=%q, want GATE11_DEDUP_STORE_UNAVAILABLE", ok, reason)
+	}
+}
+
+// Gate ordering (item 5): a signal rejected by a gate AFTER the old
+// dedup position must not burn its ID. The claim now runs after Gates
+// 12–14, so a Gate 13 rejection leaves the ID claimable and a legitimate
+// retry with the same signal_id is not misreported as a duplicate.
+func TestDedupNotBurnedOnGateFailure(t *testing.T) {
+	eng, fr := testRiskEngine(t)
+	seedFreshBook(t, fr)
+
+	lowConf := dedupSignal("retry-1")
+	lowConf["confidence"] = 0.10
+	ok, reason, _ := eng.validate(lowConf)
+	if ok || reason != "GATE13_LOW_CONFIDENCE_0.10" {
+		t.Fatalf("low-confidence signal: got ok=%t reason=%q, want GATE13 rejection", ok, reason)
+	}
+	if got := fr.Get(context.Background(), "risk:seen_signal:retry-1").Val(); got != "" {
+		t.Fatal("gate-rejected signal must not claim the dedup record")
+	}
+
+	ok, reason, _ = eng.validate(dedupSignal("retry-1"))
+	if !ok {
+		t.Fatalf("retry of a gate-rejected signal must pass, got %q", reason)
 	}
 }
 

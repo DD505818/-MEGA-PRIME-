@@ -1,12 +1,13 @@
 export const APP_NAME = 'ΩMEGA PRIME Δ';
-export const STREAM_EVENTS = [
-  'portfolio:update',
-  'positions:update',
-  'market:update',
-  'agent:update',
-  'risk:update',
-  'execution:update',
-  'killswitch:update',
-  'system:update',
-  'alert:new'
+/**
+ * Gateway TopicRouter channels (apps/websocket-gateway/topic-router.js).
+ * Replaces the old socket.io STREAM_EVENTS names, which no gateway emitted.
+ */
+export const STREAM_CHANNELS = [
+  'signals',
+  'orders',
+  'risk',
+  'prices',
+  'portfolio',
+  'paper',
 ] as const;

@@ -1,0 +1,10 @@
+# requirements.lock — pinned transitive closure of requirements.txt
+# source: apps/agent-service/requirements.txt
+# generated: 2026-12-13, resolver: pip 24.0 --dry-run --ignore-installed, Python 3.12
+# install with: pip install --no-cache-dir -r requirements.lock
+aiokafka==0.15.0
+numpy==2.5.5
+pandas==3.1.2
+python-dateutil==4.0.0
+redis==8.2.0
+tzdata==2026.6

@@ -63,9 +63,9 @@ export function Onboarding() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-bg text-text p-6">
+    <div data-testid="onboarding" className="min-h-screen flex flex-col items-center justify-center bg-bg text-text p-6">
       {/* Progress */}
-      <div className="flex gap-1.5 mb-8">
+      <div data-testid="onboarding-progress" className="flex gap-1.5 mb-8">
         {STEPS.map((_, i) => (
           <div key={i} className={`h-1 rounded-full transition-all ${i <= step ? 'bg-blue w-6' : 'bg-border w-3'}`} />
         ))}
@@ -77,7 +77,7 @@ export function Onboarding() {
 
         {/* Step content */}
         <div className="text-center">
-          <h1 className="text-2xl font-bold mb-2">{STEPS[step].title}</h1>
+          <h1 data-testid="onboarding-step-title" className="text-2xl font-bold mb-2">{STEPS[step].title}</h1>
           <p className="text-muted">{STEPS[step].desc}</p>
         </div>
 
@@ -86,12 +86,12 @@ export function Onboarding() {
           <div className="w-full space-y-4">
             <div>
               <label className="kicker">Max Daily Loss: {maxRisk}%</label>
-              <input type="range" min={1} max={5} value={maxRisk} onChange={(e) => setMaxRisk(+e.target.value)}
+              <input data-testid="max-daily-loss" aria-label="Max Daily Loss" type="range" min={1} max={5} value={maxRisk} onChange={(e) => setMaxRisk(+e.target.value)}
                 className="w-full" />
             </div>
             <div>
               <label className="kicker">Max Drawdown: {maxDD}%</label>
-              <input type="range" min={5} max={20} value={maxDD} onChange={(e) => setMaxDD(+e.target.value)}
+              <input data-testid="max-drawdown" aria-label="Max Drawdown" type="range" min={5} max={20} value={maxDD} onChange={(e) => setMaxDD(+e.target.value)}
                 className="w-full" />
             </div>
             <div className="flex gap-2">
@@ -112,9 +112,11 @@ export function Onboarding() {
           <div className="w-full border border-border rounded-xl p-4 flex items-center justify-between">
             <div>
               <p className="font-semibold">Paper Trading Mode</p>
-              <p className="text-xs text-muted">Recommended for first-time setup</p>
+              <p className="text-xs text-muted">Recommended for first-time setup · LIVE locked</p>
             </div>
-            <button onClick={() => setPaper(!paper)}
+            {/* PAPER-only: LIVE is locked, this toggle cannot enable live trading. */}
+            <button data-testid="paper-toggle" aria-label="Paper Trading Mode" aria-pressed={paper}
+              disabled title="Paper Trading Mode — LIVE locked" onClick={() => setPaper(true)}
               className={`w-12 h-6 rounded-full transition-all ${paper ? 'bg-green/30 border border-green/50' : 'bg-border/40 border border-border'}`}>
               <span className={`block w-5 h-5 rounded-full transition-all m-0.5 ${paper ? 'translate-x-6 bg-green' : 'bg-muted'}`} />
             </button>
@@ -122,7 +124,7 @@ export function Onboarding() {
         )}
 
         {step === 6 && (
-          <div className="w-full space-y-2">
+          <div data-testid="system-check" className="w-full space-y-2">
             {['WebSocket', 'Kafka', 'Risk Engine', 'Market Data', 'AI Models'].map((sys) => (
               <div key={sys} className="flex items-center justify-between border border-border/50 rounded-lg p-2">
                 <span className="text-sm">{sys}</span>
@@ -136,7 +138,7 @@ export function Onboarding() {
         )}
 
         {/* CTA */}
-        <button onClick={next}
+        <button data-testid="onboarding-continue" onClick={next}
           className="w-full py-3 rounded-xl font-bold text-base bg-blue/20 border border-blue/60 text-blue hover:bg-blue/30 transition-all">
           {step === STEPS.length - 1 ? 'Launch Dashboard' : 'Continue'}
         </button>
