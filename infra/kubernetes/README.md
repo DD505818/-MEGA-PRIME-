@@ -69,6 +69,25 @@ Placeholders, default routes, loopback, multicast, unspecified networks, IPv4
 ranges broader than /16, and IPv6 ranges broader than /48 are rejected. The
 rendered policies grant each workload only the managed dependencies it uses.
 
+## Autoscaling
+
+HPAs (`autoscaling/v2`, CPU/memory utilization, needs metrics-server)
+cover the stateless PAPER workloads: risk-service and websocket-gateway
+(`base/resilience.yaml`), plus web-ui, market-data-service, and
+feature-engine (`base/hpa.yaml`). Execution, TruthCore, capital-allocator,
+agent, and LLM services deliberately have no HPA — their replica counts
+are a reviewed decision, not an autoscaler decision.
+
+## Vault (opt-in overlay, not applied)
+
+`overlays/vault/` renders the same base plus External Secrets Operator
+resources that sync the eight dependency-scoped Secrets from HashiCorp
+Vault (KV-v2, Kubernetes auth, one path per Secret). It is files-only:
+no workflow references it, the Vault address is a placeholder, and no
+secret values are committed. Adopting it requires ESO and the Vault
+role/policy described in `overlays/vault/external-secrets.yaml`, and
+replacing — not supplementing — the workflow-created Secrets above.
+
 ## Health contract
 
 Every production workload exposes:

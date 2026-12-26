@@ -6,6 +6,7 @@ resources:
   - workloads.yaml
   - workers.yaml
   - resilience.yaml
+  - hpa.yaml
   - network-policies.yaml
 commonLabels:
   app.kubernetes.io/managed-by: kustomize

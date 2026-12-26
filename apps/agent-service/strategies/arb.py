@@ -14,7 +14,17 @@ class ARB:
         self,
         min_edge_bps: float = 8.0,
         max_inventory_usd: float = 50_000.0,
-        fee_bps: float = 3.0,
+        # fee_bps = one-way taker fee per leg, set to the HIGHER leg
+        # (Coinbase Advanced US entry taker 90 bps, since 2026-09-16;
+        # Kraken Pro Tier 1 taker 80 bps, July 2026 schedule). The two
+        # legs differ, so a single parameter charges both at the max leg:
+        # modelled round-trip fee = 2 x 90 = 180 bps vs true 80 + 90 =
+        # 170 bps — conservative by 10 bps. Corrected 2026-12-13 from
+        # 3.0 bps, which was below every published taker rate for either
+        # venue. Does not change #112's verdict: #112 was evaluated with
+        # correct costs (85 bps/leg incl. spread) and failed at Stage 2
+        # with zero trades (max spread 121.70 bps vs 340 bps round trip).
+        fee_bps: float = 90.0,
     ) -> None:
         self.name = "ARB"
         self.min_edge_bps = min_edge_bps

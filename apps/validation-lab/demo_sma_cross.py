@@ -30,7 +30,12 @@ def sma_cross_factory(params):
 
 def main():
     config = LabConfig(
-        fee_bps=10.0,
+        # fee_bps corrected 2026-12-13 from 10.0 to the LabConfig default
+        # (Kraken Pro Tier 1 taker 80 bps, July 2026 schedule). The demo
+        # runs on the frozen Coinbase 1h dataset; the Kraken fee is used
+        # because the lab's cost model is Kraken-based and the demo's
+        # purpose is the harness, not a Coinbase cost claim.
+        fee_bps=80.0,
         spread_bps=5.0,
         funding_annual_bps=0.0,
         n_folds=5,

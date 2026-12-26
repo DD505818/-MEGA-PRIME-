@@ -173,10 +173,22 @@ func (r *RiskEngine) validate(signal map[string]interface{}) (bool, string, floa
 		return false, "GATE3_SIGNAL_MODE_MISMATCH", 0
 	}
 
-	// ── Gate 4: Broker Health ───────────────────────────────────────────────
-	brokerStatus := r.redisString(ctx, "broker:status")
-	if brokerStatus == "DOWN" || brokerStatus == "DEGRADED" {
+	// ── Gate 4: Broker Health (FAIL-CLOSED) ─────────────────────────────────
+	// In paper mode the "broker" is the Kraken reference feed, whose health
+	// is published as broker:status by market-data-service (UP on a
+	// successful Kraken poll, DEGRADED after consecutive failures, key
+	// TTL'd so a dead writer expires to unknown). A missing, unreadable,
+	// or unrecognized value is UNKNOWN and rejects: the old code treated
+	// a missing key as healthy (redisString returns ""), so this gate
+	// could never fire — a dead feed silently approved orders.
+	brokerStatus, berr := r.redis.Get(ctx, "broker:status").Result()
+	switch {
+	case berr == redis.Nil || berr != nil:
+		return false, "GATE4_BROKER_STATUS_UNKNOWN", 0
+	case brokerStatus == "DOWN" || brokerStatus == "DEGRADED":
 		return false, "GATE4_BROKER_DOWN", 0
+	case brokerStatus != "UP":
+		return false, "GATE4_BROKER_STATUS_UNKNOWN", 0
 	}
 
 	// ── Gate 5: Stale Market Data (FAIL-CLOSED) ─────────────────────────────
@@ -265,30 +277,6 @@ func (r *RiskEngine) validate(signal map[string]interface{}) (bool, string, floa
 		return false, fmt.Sprintf("GATE10_HIGH_CORRELATION_%.2f", maxCorr), 0
 	}
 
-	// ── Gate 11: Duplicate Signal ID ────────────────────────────────────────
-	// Durable atomic check-and-set (1B.3). SET NX is a single atomic op:
-	// the dedup record is written to durable Redis BEFORE the approved
-	// signal is published to signals.approved, so a crash between submit
-	// and record cannot produce a duplicate order — the redelivered signal
-	// finds the record and is rejected. No check-then-set race between
-	// replicas, no in-memory map to lose on restart (the old 50k-entry
-	// wipe could re-admit old IDs). The TTL bounds memory; it must exceed
-	// the longest window in which a redelivered duplicate could arrive
-	// (Kafka rebalance/redelivery + strategy re-emit cadence). Default 24h
-	// via DEDUP_TTL_SECONDS.
-	// Fail-closed: if the dedup store is unavailable we cannot prove
-	// uniqueness, so the signal is rejected. A dropped signal is a missed
-	// trade; a duplicated signal is an unintended position.
-	signalID, _ := signal["signal_id"].(string)
-	dedupKey := "risk:seen_signal:" + signalID
-	added, err := r.redis.SetNX(ctx, dedupKey, "1", r.dedupTTL).Result()
-	if err != nil {
-		return false, "GATE11_DEDUP_STORE_UNAVAILABLE", 0
-	}
-	if !added {
-		return false, "GATE11_DUPLICATE_SIGNAL_ID", 0
-	}
-
 	// ── Gate 12: Spread Guard ───────────────────────────────────────────────
 	spreadBps := r.redisFloat(ctx, fmt.Sprintf("book_spread:%s", symbol))
 	if spreadBps > 0 && spreadBps > r.maxSpreadBps {
@@ -335,6 +323,36 @@ func (r *RiskEngine) validate(signal map[string]interface{}) (bool, string, floa
 
 	if qty <= 0 {
 		return false, "GATE14_QTY_REDUCED_TO_ZERO", 0
+	}
+
+	// ── Gate 11: Duplicate Signal ID (claimed LAST, after all other gates) ──
+	// Durable atomic check-and-set (1B.3). SET NX is a single atomic op:
+	// the dedup record is written to durable Redis BEFORE the approved
+	// signal is published to signals.approved, so a crash between submit
+	// and record cannot produce a duplicate order — the redelivered signal
+	// finds the record and is rejected. No check-then-set race between
+	// replicas, no in-memory map to lose on restart (the old 50k-entry
+	// wipe could re-admit old IDs). The TTL bounds memory; it must exceed
+	// the longest window in which a redelivered duplicate could arrive
+	// (Kafka rebalance/redelivery + strategy re-emit cadence). Default 24h
+	// via DEDUP_TTL_SECONDS.
+	// Fail-closed: if the dedup store is unavailable we cannot prove
+	// uniqueness, so the signal is rejected. A dropped signal is a missed
+	// trade; a duplicated signal is an unintended position.
+	// Ordering: the claim runs AFTER Gates 12–14 (it used to run before
+	// them), so a signal rejected for spread, confidence, or sizing does
+	// NOT burn its ID — a legitimate retry with the same signal_id is not
+	// misreported as a duplicate. Only fully-approved signals consume
+	// their ID; the 1B.3 crash-window property is unchanged because the
+	// record is still written inside validate(), before any publish.
+	signalID, _ := signal["signal_id"].(string)
+	dedupKey := "risk:seen_signal:" + signalID
+	added, err := r.redis.SetNX(ctx, dedupKey, "1", r.dedupTTL).Result()
+	if err != nil {
+		return false, "GATE11_DEDUP_STORE_UNAVAILABLE", 0
+	}
+	if !added {
+		return false, "GATE11_DUPLICATE_SIGNAL_ID", 0
 	}
 
 	return true, "APPROVED", qty

@@ -1,0 +1,18 @@
+# requirements.lock — pinned transitive closure of requirements.txt
+# source: omega-prime-delta/ml/alpha_factory/requirements.txt
+# generated: 2026-12-13, resolver: pip 24.0 --dry-run --ignore-installed
+#   --python-version 3.11 --only-binary=:all: (pins predate cp312 wheels;
+#   Dockerfiles use python:3.11-slim, so the lock targets Python 3.11)
+# install with: pip install --no-cache-dir -r requirements.lock
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+fastapi==0.115.0
+h11==0.16.0
+idna==3.22
+numpy==1.24.3
+pydantic==2.9.2
+pydantic_core==2.23.4
+starlette==0.38.6
+typing_extensions==4.16.0
+uvicorn==0.30.6

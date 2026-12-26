@@ -9,6 +9,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
 	"github.com/omega-prime-delta/approval"
+	"github.com/omega-prime-delta/truthclient"
 )
 
 // Adversarial tests for the AEGIS→VULTURE authority boundary: every order
@@ -68,6 +69,33 @@ func signedSignal(priv ed25519.PrivateKey, signTime time.Time) map[string]interf
 		"stop":           a.StopPrice,
 		"mode":           a.Mode,
 		"aegis_approval": a.ToMap(),
+	}
+}
+
+// A mode-less signal must verify when the approval binds Mode "" too.
+// The old strOf read a missing field as "<nil>" here while risk-service
+// bound "", so a signal that passed AEGIS Gate 3 (empty mode allowed) was
+// always refused at VULTURE with APPROVAL_FIELD_MISMATCH.
+func TestVerifyApproval_AcceptsMissingMode(t *testing.T) {
+	e, priv, _ := testRig(t)
+	a := &approval.Approval{
+		ApprovalID: "appr-nomode", SignalID: "sig-nomode", StrategyID: "strat-test",
+		Symbol: "BTC/USD", Side: "BUY", Quantity: 0.01, LimitPrice: 63000,
+		StopPrice: 62000, Mode: "",
+	}
+	a.Sign(priv, time.Now())
+	signal := map[string]interface{}{
+		"signal_id":      a.SignalID,
+		"strategy_id":    a.StrategyID,
+		"symbol":         a.Symbol,
+		"side":           a.Side,
+		"quantity":       a.Quantity,
+		"limit_price":    a.LimitPrice,
+		"stop":           a.StopPrice,
+		"aegis_approval": a.ToMap(),
+	}
+	if _, reason := e.verifyApproval(signal); reason != "" {
+		t.Fatalf("mode-less approval refused: %s", reason)
 	}
 }
 
@@ -193,6 +221,48 @@ func TestKillActiveAtSubmit_RespectsKillFlag(t *testing.T) {
 	active, unknown = e.killActiveAtSubmit()
 	if !active || unknown {
 		t.Fatalf("kill flag set: got active=%v unknown=%v", active, unknown)
+	}
+}
+
+// A paper fill must be labelled PAPER, never a real venue name: the old
+// code stamped simulated fills "Binance"/"OANDA"/"IBKR"/"Alpaca" into the
+// order record and the orders.routed / orders.fills topics.
+func TestProcessSignal_PaperVenueLabel(t *testing.T) {
+	f := &fakeTruthCore{}
+	e, priv, _ := testRig(t)
+	e.truthClient = truthclient.New(runFakeTruthCore(t, f), "")
+	e.processSignal(signedSignal(priv, time.Now()))
+	if len(e.orders) != 1 {
+		t.Fatalf("expected 1 order, got %d", len(e.orders))
+	}
+	for _, o := range e.orders {
+		if o.State != StateFilled {
+			t.Fatalf("order state = %s, want FILLED", o.State)
+		}
+		if o.Venue != "PAPER" {
+			t.Fatalf("paper order venue = %q, want PAPER", o.Venue)
+		}
+	}
+}
+
+// The in-memory order store is bounded: refusing past the cap evicts a
+// terminal order instead of growing without bound.
+func TestStoreOrder_EvictsTerminalPastCap(t *testing.T) {
+	oldCap := maxStoredOrders
+	maxStoredOrders = 3
+	t.Cleanup(func() { maxStoredOrders = oldCap })
+
+	e, _, _ := testRig(t)
+	for i := 0; i < 5; i++ {
+		e.refuse(map[string]interface{}{"signal_id": "sig-cap"}, "TEST_REFUSAL")
+	}
+	if len(e.orders) != 3 {
+		t.Fatalf("order store size = %d, want 3 (capped)", len(e.orders))
+	}
+	for _, o := range e.orders {
+		if o.State != StateCancelled {
+			t.Fatalf("evicted store must hold only terminal orders, found %s", o.State)
+		}
 	}
 }
 
