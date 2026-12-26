@@ -1,0 +1,11 @@
+# Opt-in Vault variant of the PAPER stack: same base (including HPAs),
+# plus External Secrets -> Vault for the dependency-scoped Secrets.
+# Render/validate only until ESO + Vault prerequisites exist:
+#   kubectl kustomize infra/kubernetes/overlays/vault
+# Do not apply alongside overlays/production's workflow-created Secrets.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: omega-prime
+resources:
+  - ../../base
+  - external-secrets.yaml

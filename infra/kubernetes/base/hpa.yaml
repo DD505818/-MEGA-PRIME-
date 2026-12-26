@@ -1,0 +1,46 @@
+# Additional HPAs for stateless, horizontally safe PAPER workloads.
+# risk-service and websocket-gateway HPAs already live in resilience.yaml.
+#
+# Deliberately NO HPA for execution-service, truth-core,
+# capital-allocator, agent-service, or llm-service: scaling those on CPU
+# risks duplicate order submission / split authority state, and their
+# replica counts are a reviewed decision, not an autoscaler decision.
+# All targets already declare CPU requests, so utilization is computable.
+# Requires metrics-server (see ../README.md prerequisites).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: web-ui, namespace: omega-prime}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: web-ui}
+  minReplicas: 2
+  maxReplicas: 6
+  behavior:
+    scaleUp: {stabilizationWindowSeconds: 30, policies: [{type: Percent, value: 100, periodSeconds: 60}]}
+    scaleDown: {stabilizationWindowSeconds: 300, policies: [{type: Percent, value: 25, periodSeconds: 60}]}
+  metrics: [{type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}}]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: market-data-service, namespace: omega-prime}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: market-data-service}
+  minReplicas: 1
+  maxReplicas: 4
+  behavior:
+    scaleUp: {stabilizationWindowSeconds: 30, policies: [{type: Percent, value: 100, periodSeconds: 60}]}
+    scaleDown: {stabilizationWindowSeconds: 300, policies: [{type: Percent, value: 25, periodSeconds: 60}]}
+  metrics: [{type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 65}}}]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: feature-engine, namespace: omega-prime}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: feature-engine}
+  minReplicas: 2
+  maxReplicas: 6
+  behavior:
+    scaleUp: {stabilizationWindowSeconds: 30, policies: [{type: Percent, value: 100, periodSeconds: 60}]}
+    scaleDown: {stabilizationWindowSeconds: 300, policies: [{type: Percent, value: 25, periodSeconds: 60}]}
+  metrics:
+    - {type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 65}}}
+    - {type: Resource, resource: {name: memory, target: {type: Utilization, averageUtilization: 75}}}
